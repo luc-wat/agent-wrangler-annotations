@@ -350,3 +350,36 @@ const key = (window, el, k) => {
   el.dispatchEvent(e);
   return e.defaultPrevented;
 };
+
+test('clicking a marked passage in Wrangler²\'s own chats opens its note there; Save updates that tray', async () => {
+  const { layoutPassages, clickAt } = await import('./fixture.js');
+  const t = setup();
+  await annotate(t, () => thread(t.document), 'kept in localStorage', 'Which key?');
+  await annotate(t, () => convo(t.document), 'draws these chats itself', 'Why?');
+  t.window.getSelection().removeAllRanges();
+  const unlayout = layoutPassages(t.window, {
+    'kept in localStorage': { left: 60, top: 100, width: 140, height: 18 },
+    'draws these chats itself': { left: 60, top: 400, width: 160, height: 18 },
+  });
+  try {
+    t.view.draw(); // every change redraws the page: the marks are found again
+    await settle(t.window);
+    const para = (root, text) => [...root.querySelectorAll('p')].find((p) => p.textContent.includes(text));
+
+    clickAt(t.window, para(thread(t.document), 'kept in localStorage'), 100, 108);
+    const ed = [...t.document.querySelectorAll('.aw-annot-editor')].find((e) => !e.hidden);
+    assert.ok(ed && thread(t.document).parentElement.contains(ed), 'the popover opens beside the thread');
+    assert.equal(ed.querySelector('textarea').value, 'Which key?');
+    ed.querySelector('textarea').value = 'Which localStorage key?';
+    ed.querySelector('button[type=submit]').click();
+    await settle(t.window);
+    assert.deepEqual(items(thread(t.document).querySelector('.aw-annot-tray')).map((i) => i.note), ['Which localStorage key?']);
+
+    clickAt(t.window, para(convo(t.document), 'draws these chats itself'), 100, 408);
+    const ed2 = [...t.document.querySelectorAll('.aw-annot-editor')].find((e) => !e.hidden);
+    assert.ok(ed2 && convo(t.document).contains(ed2), 'the conversation with the wrangler opens its own note');
+    assert.equal(ed2.querySelector('textarea').value, 'Why?');
+    convo(t.document).querySelector('.aw-annot-send').click();
+    assert.equal(t.view.sent.length, 0, 'Send all waits while it is open');
+  } finally { unlayout(); t.destroy(); }
+});

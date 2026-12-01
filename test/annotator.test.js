@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAnnotator } from '../public/annotator.js';
 import { createStore } from '../public/store.js';
-import { makeWindow, renderChat, lendTo, fakeApi, selectText, fakeHighlights } from './fixture.js';
+import { makeWindow, renderChat, lendTo, fakeApi, selectText, fakeHighlights, layoutPassages, clickAt } from './fixture.js';
 
 const CHAT = [
   { user: 'Plan the migration.' },
@@ -289,4 +289,179 @@ test('a chip whose passage is outside the loaded conversation shows a toast, and
   assert.equal(t.board.toasts.length, before + 1);
   assert.equal(t.board.toasts.at(-1).severity, 'info');
   t.ann.destroy();
+});
+
+// ── click a marked passage to edit its note ─────────────────────────────────
+const BOXES = {
+  'add the column': { left: 100, top: 40, width: 120, height: 18 },
+  'backfill it in batches': { left: 100, top: 80, width: 180, height: 18 },
+  'in batches': { left: 210, top: 80, width: 70, height: 18 },
+};
+const popover = (document) => document.querySelector('.aw-annot-editor');
+const stream = (document) => document.getElementById('chat-stream');
+const textIn = (document, text) => [...stream(document).querySelectorAll('p')].find((p) => p.textContent.includes(text));
+
+async function marked(notes) {
+  const t = setup();
+  t.hl = fakeHighlights(t.window);
+  for (const [text, note] of notes) await annotate(t, text, note);
+  t.window.getSelection().removeAllRanges();
+  t.unlayout = layoutPassages(t.window, BOXES);
+  t.ann.refresh();
+  return t;
+}
+const done = (t) => { t.unlayout(); t.ann.destroy(); };
+
+test('clicking a marked passage opens its note prefilled beside it; Save updates the tray', async () => {
+  const t = await marked([['add the column', 'Which type?'], ['backfill it in batches', 'Size?']]);
+  clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
+  const ed = popover(t.document);
+  assert.equal(ed.hidden, false, 'the popover opens');
+  assert.equal(ed.parentNode.id, 'chat-stream-wrap', 'beside the passage, inside the panel');
+  assert.equal(ed.querySelector('.aw-annot-editor-title').textContent, 'Note 1');
+  assert.equal(ed.querySelector('.aw-annot-editor-quote').textContent, 'add the column');
+  const box = ed.querySelector('textarea');
+  assert.equal(box.value, 'Which type?', 'prefilled with the note');
+  assert.equal(t.document.activeElement, box);
+  assert.equal(ed.querySelector('button[type=submit]').textContent, 'Save');
+  assert.deepEqual(t.hl.flashed(), ['add the column'], 'the passage shows the focus highlight');
+  assert.ok(t.document.querySelector('.aw-annot-item.editing-beside'), 'the tray marks the note being edited');
+
+  box.value = '  A bigint?  ';
+  ed.querySelector('button[type=submit]').click();
+  assert.equal(ed.hidden, true);
+  assert.deepEqual(items(t.document).map((i) => i.note), ['A bigint?', 'Size?']);
+  assert.equal(JSON.parse(t.storage.getItem('aw-annotations:v1:s1'))[0].note, 'A bigint?');
+  assert.deepEqual(t.hl.flashed(), [], 'the focus highlight goes with the editor');
+  assert.equal(t.document.querySelector('.aw-annot-item.editing-beside'), null);
+  done(t);
+});
+
+test('the popover: Esc cancels, ⌘/Ctrl+Enter saves', async () => {
+  const t = await marked([['add the column', 'Which type?']]);
+  clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
+  let box = popover(t.document).querySelector('textarea');
+  box.value = 'thrown away';
+  assert.equal(key(t.window, box, 'Escape'), true);
+  assert.equal(popover(t.document).hidden, true);
+  assert.equal(items(t.document)[0].note, 'Which type?');
+
+  clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
+  box = popover(t.document).querySelector('textarea');
+  box.value = 'kept';
+  box.dispatchEvent(new t.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+  assert.equal(popover(t.document).hidden, true);
+  assert.equal(items(t.document)[0].note, 'kept');
+  done(t);
+});
+
+test('nested marks: the innermost note wins; outside every mark nothing opens', async () => {
+  const t = await marked([['backfill it in batches', 'Outer'], ['in batches', 'Inner']]);
+  const p = textIn(t.document, 'in batches');
+  clickAt(t.window, p, 240, 85);
+  assert.equal(popover(t.document).querySelector('textarea').value, 'Inner');
+  key(t.window, popover(t.document).querySelector('textarea'), 'Escape');
+  clickAt(t.window, p, 120, 85);
+  assert.equal(popover(t.document).querySelector('textarea').value, 'Outer');
+  key(t.window, popover(t.document).querySelector('textarea'), 'Escape');
+  clickAt(t.window, p, 400, 300);
+  assert.equal(popover(t.document).hidden, true);
+  done(t);
+});
+
+test('a drag that starts on a mark still offers Annotate, and opens no note', async () => {
+  const t = await marked([['backfill it in batches', 'Size?']]);
+  const p = textIn(t.document, 'in batches');
+  selectText(t.window, 'it in batches');
+  clickAt(t.window, p, 260, 85, { from: [150, 85] });
+  await wait(t.window);
+  assert.equal(popover(t.document).hidden, true, 'no note opens');
+  assert.equal(t.document.querySelector('.aw-annot-add').hidden, false, 'Annotate is offered');
+  // A drag that ends where it began, with something selected, is not a click either.
+  t.document.querySelector('.aw-annot-add').hidden = true;
+  clickAt(t.window, p, 150, 85);
+  await wait(t.window);
+  assert.equal(popover(t.document).hidden, true);
+  assert.equal(t.document.querySelector('.aw-annot-add').hidden, false);
+  done(t);
+});
+
+test('a link, chip or button inside a mark keeps its own click; modified and double clicks are left alone', async () => {
+  const t = await marked([['add the column', 'Which type?']]);
+  const p = textIn(t.document, 'add the column');
+  const link = t.document.createElement('a');
+  link.href = '#x';
+  link.textContent = 'docs';
+  const btn = t.document.createElement('button');
+  btn.textContent = 'copy';
+  p.append(link, btn);
+  let linkClicks = 0;
+  link.addEventListener('click', (e) => { e.preventDefault(); linkClicks += 1; });
+  clickAt(t.window, link, 150, 50);
+  clickAt(t.window, btn, 150, 50);
+  assert.equal(linkClicks, 1);
+  assert.equal(popover(t.document).hidden, true);
+  for (const mod of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey']) {
+    p.dispatchEvent(new t.window.MouseEvent('click', { bubbles: true, clientX: 150, clientY: 50, button: 0, detail: 1, [mod]: true }));
+  }
+  clickAt(t.window, p, 150, 50, { detail: 2 });
+  assert.equal(popover(t.document).hidden, true);
+  done(t);
+});
+
+test('pointer cursor: the stream carries a class while the pointer is over a mark', async () => {
+  const t = await marked([['add the column', 'Which type?']]);
+  const p = textIn(t.document, 'add the column');
+  const move = (x, y, o = {}) => p.dispatchEvent(new t.window.MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y, buttons: 0, ...o }));
+  move(150, 50);
+  assert.ok(stream(t.document).classList.contains('aw-annot-over-mark'));
+  move(400, 300);
+  assert.ok(!stream(t.document).classList.contains('aw-annot-over-mark'));
+  move(150, 50, { buttons: 1 });
+  assert.ok(!stream(t.document).classList.contains('aw-annot-over-mark'), 'not while dragging a selection');
+  move(150, 50);
+  stream(t.document).dispatchEvent(new t.window.MouseEvent('mouseleave'));
+  assert.ok(!stream(t.document).classList.contains('aw-annot-over-mark'));
+  done(t);
+});
+
+test('one editor at a time: the tray\'s Edit and the popover hand over; Send all waits for either', async () => {
+  const t = await marked([['add the column', 'Which type?'], ['backfill it in batches', 'Size?']]);
+  clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
+  t.document.querySelector('.aw-annot-send').click();
+  assert.equal(t.board.typed.length, 0, 'Send all refuses while the popover is open');
+  assert.equal(t.board.toasts.at(-1).severity, 'warning');
+  assert.equal(items(t.document).length, 2);
+
+  // The tray's Edit on the other note closes the popover.
+  t.document.querySelectorAll('.aw-annot-item')[1].querySelector('.aw-annot-actions button').click();
+  assert.equal(popover(t.document).hidden, true);
+  assert.ok(t.document.querySelector('.aw-annot-item.editing'));
+  assert.deepEqual(t.hl.flashed(), ['backfill it in batches']);
+
+  // A click on a mark closes the tray's editor.
+  clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
+  assert.equal(popover(t.document).hidden, false);
+  assert.equal(t.document.querySelector('.aw-annot-item.editing'), null);
+
+  // Removing the note from the tray closes its popover.
+  t.document.querySelector('.aw-annot-item .aw-annot-remove').click();
+  assert.equal(popover(t.document).hidden, true);
+  t.document.querySelector('.aw-annot-send').click();
+  assert.equal(t.board.typed.length, 1, 'with no editor open Send all goes');
+  done(t);
+});
+
+test('a new note being written is not thrown away by a click on a mark', async () => {
+  const t = await marked([['add the column', 'Which type?']]);
+  selectText(t.window, 'drop the old table');
+  t.document.dispatchEvent(new t.window.MouseEvent('mouseup', { bubbles: true }));
+  await wait(t.window);
+  t.document.querySelector('.aw-annot-add').click();
+  popover(t.document).querySelector('textarea').value = 'half a thought';
+  t.window.getSelection().removeAllRanges();
+  clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
+  assert.equal(popover(t.document).querySelector('textarea').value, 'half a thought');
+  assert.equal(popover(t.document).querySelector('button[type=submit]').textContent, 'Add note');
+  done(t);
 });

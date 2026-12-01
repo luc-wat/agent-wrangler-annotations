@@ -132,3 +132,27 @@ export function fakeHighlights(window) {
     flashedIn: () => (highlights.get('aw-annotation-focus')?.ranges || []).map((r) => r.startContainer.parentElement),
   };
 }
+
+// Lay out passages for hit-testing: a range whose text is a key of `boxes` has
+// that one client rect ({ left, top, width, height }); any other has none.
+export function layoutPassages(window, boxes) {
+  const proto = window.Range.prototype;
+  const before = proto.getClientRects;
+  proto.getClientRects = function getClientRects() {
+    const b = boxes[this.toString()];
+    return b ? [{ ...b, right: b.left + b.width, bottom: b.top + b.height, x: b.left, y: b.top }] : [];
+  };
+  return () => { proto.getClientRects = before; };
+}
+
+// A plain click at (x, y) on `target`, as a mouse makes it.
+export function clickAt(window, target, x, y, { detail = 1, from = [x, y] } = {}) {
+  const at = (type, cx, cy) => {
+    const e = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0, detail });
+    target.dispatchEvent(e);
+    return e;
+  };
+  at('mousedown', from[0], from[1]);
+  at('mouseup', x, y);
+  return at('click', x, y);
+}

@@ -7,11 +7,14 @@ comment-then-send flow to agent conversations. In a session's **Chat** view (and
 2. Write a note on it. The passage is marked and numbered in the conversation.
 3. Repeat. Every note is listed in a tray above the message box, where you can **Edit** or
    **Remove** it, or click its excerpt to scroll back to the passage.
-4. Press **Send all**. The session gets one numbered message that quotes each excerpt with your
+4. To change a note, click its marked passage in the conversation (the pointer becomes a hand over
+   it). The note opens beside the passage, which is drawn in the focus colour while it is open.
+   Change it and press **Save** (or ⌘/Ctrl+Enter); **Cancel** or Esc leaves it as it was.
+5. Press **Send all**. The session gets one numbered message that quotes each excerpt with your
    note beneath it, and asks the agent to start each answer with `Re note N:`. Anything you have
    typed in the message box goes at the bottom of that same message. The notes are cleared from
    the tray and the message box is left empty.
-5. When the agent replies, each `Re note N` label in its answer becomes a small chip. Hover it (or
+6. When the agent replies, each `Re note N` label in its answer becomes a small chip. Hover it (or
    focus it with Tab) to see the excerpt and the note it answers. Click it (or press Enter or Space
    while it has focus) to scroll back to the passage that note was on, which flashes briefly, as
    clicking an excerpt in the tray does.
@@ -107,6 +110,12 @@ Needs Agent Wrangler with host API 2.0.0 or later.
   loaded part of the conversation, a toast says so, as it does for an excerpt in the tray. Batches
   sent before chips could jump keep only the tidied excerpt, so their chips look for that text (or
   its first line found) instead.
+- Only a plain click on a marked passage opens its note: dragging a selection that starts on a mark
+  still offers **Annotate**, and a link, a `Re note N` chip or another control inside a mark keeps
+  its own click. Where marks overlap, the click opens the innermost one (the latest when neither
+  holds the other). Clicking a mark while a new note has text in it keeps that note open.
+- One note is edited at a time: clicking a mark closes the tray's own editor, and the tray's
+  **Edit** closes the one beside the passage. **Send all** refuses while either is open.
 - **Clear** asks for a second press before it drops every note for the session.
 - Notes live in the browser's `localStorage` under `aw-annotations:v1:<session id>`, so they are
   per browser, not shared between devices. What **Send all** sent (each note's number, excerpt,
