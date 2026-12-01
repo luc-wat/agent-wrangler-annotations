@@ -36,6 +36,7 @@
   color: var(--fg, #eee); box-shadow: 0 10px 30px var(--shadow, rgba(0, 0, 0, .45));
   font: 13px var(--font, system-ui), sans-serif;
 }
+.aw-annot-editor-title { font-weight: 600; font-size: 12px; color: var(--fg-muted, #bbb); }
 .aw-annot-editor-quote, .aw-annot-quote {
   margin: 0; padding: 2px 0 2px 8px; border-left: 3px solid var(--warn, #e0b341);
   color: var(--fg-muted, #bbb); font-size: 12px; line-height: 1.45;
@@ -130,3 +131,9 @@
   border: 1px solid var(--border-muted, #333); border-radius: 10px; background: var(--surface-2, #262626);
 }
 .aw-annot-tray.aw-annot-w2-talk .aw-annot-item { background: var(--surface, #1c1c1c); }
+
+/* Hovering a marked passage: it opens its note when clicked (::highlight cannot
+   set a cursor, so the stream carries a class while the pointer is over one). */
+.aw-annot-over-mark, .aw-annot-over-mark *:not(.aw-annot-ui):not(.aw-annot-ui *) { cursor: pointer; }
+.aw-annot-item.editing-beside { border-color: var(--accent, #5b8cff); }
+.aw-annot-item.editing-beside .aw-annot-num { background: var(--accent, #5b8cff); color: var(--accent-fg, #fff); }

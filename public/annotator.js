@@ -24,6 +24,12 @@
 // reply is matched against; a batch carrying another conversation's `key` is
 // shown by that conversation's annotator, which the adapter's annotatorFor(key)
 // gives.
+//
+// A plain click on a marked passage (no drag, nothing selected afterwards) opens
+// that note in the same popover editor, beside the passage; a click on a link, a
+// chip or another control inside a mark keeps its own behaviour, and a drag that
+// starts on a mark still offers Annotate. ::highlight cannot set a cursor, so
+// hovering a mark sets a class on the stream that does.
 
 import { composeMessage, sentItems, tidyQuote } from './compose.js';
 import { coreChatAdapter, selectionTarget, locate, UI_CLASS, OURS } from './panel.js';
@@ -34,6 +40,10 @@ const HL = 'aw-annotation';
 const HL_FOCUS = 'aw-annotation-focus';
 const COLLAPSED_KEY = 'aw-annotations:tray-collapsed';
 const FLASH_MS = 1600;
+const HOVER_CLASS = 'aw-annot-over-mark';
+// Inside a mark these keep their own click.
+const CONTROLS = 'a[href], button, input, textarea, select, summary, label, [role=button], [role=link], [contenteditable=""], [contenteditable=true], .aw-annot-reply';
+const DRAG_PX = 4;
 const NOT_LOADED = 'That passage is not in the loaded part of the conversation.';
 
 const PEN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
@@ -84,7 +94,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
   let panel = null;
   let sid = null;
   let drawnFor = undefined; // the key the tray was last drawn for, on a surface
-  let editing = null; // { sid, target } while the new-note editor is open
+  let editing = null; // { sid, target } while the new-note editor is open; { sid, id, target } while a note is edited in it
   let editingItem = null; // the tray item whose note is being edited
   let selTarget = null;
   let flashId = null; // a passage just revealed from the tray, drawn in the focus colour briefly
@@ -93,6 +103,8 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
   let frame = 0;
   let labelsDirty = true;
   let popChip = null;
+  let marks = []; // what paint() last drew: [{ a, n, range }]
+  let downAt = null; // where the last primary press in the stream started
   let uiFocus = null; // our field that had focus, given it back when our nodes move
   let collapsed = false;
   try { collapsed = storage?.getItem(COLLAPSED_KEY) === '1'; } catch { /* default open */ }
@@ -145,6 +157,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     if (!p) return null;
     if (panel?.stream !== p.stream) {
       if (panel) {
+        setHover(false);
         panel.stream.removeEventListener('scroll', schedulePaint);
         for (const [type, fn] of popEvents) panel.stream.removeEventListener(type, fn);
       }
@@ -209,6 +222,10 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     ['focusin', (e) => { const c = chipOf(e); if (c) showPop(c); }],
     ['focusout', (e) => { if (chipOf(e)) hidePop(); }],
     ['click', (e) => { const c = chipOf(e); if (c) { e.preventDefault(); jump(c); } }],
+    ['mousedown', (e) => { downAt = e.button === 0 ? { x: e.clientX, y: e.clientY } : null; }],
+    ['click', onMarkClick],
+    ['mousemove', onMarkHover],
+    ['mouseleave', () => setHover(false)],
     ['keydown', (e) => {
       const c = chipOf(e);
       if (!c || (e.key !== 'Enter' && e.key !== ' ') || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -267,6 +284,57 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     if (!shown) toastOf(NOT_LOADED, 'info');
   }
 
+  // ── a click on a marked passage → edit its note ─────────────────────────
+  const within = (r, x, y) => r && (r.width || r.height) && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  const holds = (outer, inner) => {
+    try {
+      return outer.compareBoundaryPoints(0 /* START_TO_START */, inner) <= 0 && outer.compareBoundaryPoints(2 /* END_TO_END */, inner) >= 0;
+    } catch { return false; }
+  };
+  // The note whose passage is under (x, y): the innermost one when marks nest,
+  // and the latest when they only overlap.
+  function markAt(x, y, list = marks) {
+    let best = null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      if (!m.range?.startContainer?.isConnected) continue;
+      let rects = [];
+      try { rects = [...(m.range.getClientRects?.() || [])]; } catch { rects = []; }
+      if (!rects.some((r) => within(r, x, y))) continue;
+      if (!best || (holds(best.range, m.range) && !holds(m.range, best.range))) best = m;
+    }
+    return best;
+  }
+
+  const inControl = (e) => {
+    const t = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
+    const hit = t?.closest?.(`${CONTROLS}, ${OURS}`);
+    return !!hit && (!panel || hit !== panel.stream);
+  };
+
+  function onMarkClick(e) {
+    const from = downAt;
+    downAt = null;
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.detail > 1) return;
+    if (!panel || !sid || inControl(e)) return;
+    if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > DRAG_PX) return;
+    const sel = win.getSelection?.();
+    if (sel && !sel.isCollapsed) return;
+    const hit = markAt(e.clientX, e.clientY, rangesNow());
+    if (!hit) return;
+    openNoteEditor(hit.a.id);
+  }
+
+  let hovering = false;
+  function setHover(on) {
+    if (on === hovering) return;
+    hovering = on;
+    panel?.stream.classList.toggle(HOVER_CLASS, on);
+  }
+  function onMarkHover(e) {
+    setHover(!!(e.buttons === 0 && sid && marks.length && !inControl(e) && markAt(e.clientX, e.clientY)));
+  }
+
   // ── selection → Annotate button ─────────────────────────────────────────
   function onSelectionEnd() {
     const p = ensure();
@@ -291,33 +359,63 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     if (!ui.annotate.hidden && (!sel || sel.isCollapsed)) ui.annotate.hidden = true;
   };
 
-  // ── the new-note editor ─────────────────────────────────────────────────
+  // ── the note editor: a new note, or an existing one clicked in the stream ─
   function openEditor(target) {
     const p = ensure();
     const at = keyNow();
     if (!p || !at) return;
+    if (editingItem) { editingItem = null; render(); }
     editing = { sid: at, target };
+    showEditor(p, { quote: target.quote, range: target.range, note: '', label: 'Add note', save: saveNew });
+  }
+
+  // The note `id` in the popover, beside its passage; the tray's own editor (one
+  // at a time) closes. False when its passage is not on screen.
+  function openNoteEditor(id) {
+    const p = ensure();
+    if (!p || !sid || keyNow() !== sid) return false;
+    const open = editing && ui.editor.querySelector('textarea');
+    if (open && (editing.id === id || open.value.trim() !== (editing.initial || '').trim())) {
+      open.focus();
+      return editing.id === id; // what is being written is not thrown away
+    }
+    const hit = rangesNow().find((x) => x.a.id === id);
+    if (!hit?.range) return false;
+    try { win.getSelection?.()?.removeAllRanges(); } catch { /* fine */ }
+    selTarget = null;
+    if (editingItem) { editingItem = null; render(); }
+    editing = { sid, id, initial: hit.a.note, target: { quote: hit.a.quote, range: hit.range } };
+    showEditor(p, { quote: hit.a.quote, range: hit.range, note: hit.a.note, label: 'Save', title: `Note ${hit.n}`, save: saveEdit });
+    render();
+    return true;
+  }
+
+  function showEditor(p, { quote: text, range, note, label, title = null, save: onSave }) {
     ui.annotate.hidden = true;
     ui.editor.replaceChildren();
-    const quote = el(doc, 'blockquote', 'aw-annot-editor-quote', excerpt(target.quote, 300));
+    ui.editor.classList.toggle('aw-annot-editor-edit', !!title);
+    if (title) ui.editor.append(el(doc, 'div', 'aw-annot-editor-title', title));
+    const quote = el(doc, 'blockquote', 'aw-annot-editor-quote', excerpt(text, 300));
     const box = el(doc, 'textarea', 'aw-annot-editor-text');
     box.rows = 3;
     box.placeholder = 'Your note on this passage…';
-    box.setAttribute('aria-label', 'Note');
-    const save = el(doc, 'button', 'aw-annot-primary', 'Add note');
+    box.setAttribute('aria-label', title || 'Note');
+    box.value = note;
+    const save = el(doc, 'button', 'aw-annot-primary', label);
     save.type = 'submit';
     const cancel = button(doc, 'aw-annot-quiet', 'Cancel', closeEditor);
     const row = el(doc, 'div', 'aw-annot-editor-row');
-    row.append(el(doc, 'span', 'aw-annot-hint', '⌘/Ctrl+Enter to add · Esc to cancel'), cancel, save);
+    row.append(el(doc, 'span', 'aw-annot-hint', `⌘/Ctrl+Enter to ${title ? 'save' : 'add'} · Esc to cancel`), cancel, save);
     ui.editor.append(quote, box, row);
-    ui.editor.onsubmit = (e) => { e.preventDefault(); saveNew(box.value); };
+    ui.editor.onsubmit = (e) => { e.preventDefault(); onSave(box.value); };
     box.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEditor(); }
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); saveNew(box.value); }
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); onSave(box.value); }
     });
     ui.editor.hidden = false;
-    placeEditor(p, target.range);
+    placeEditor(p, range);
     box.focus();
+    box.setSelectionRange?.(box.value.length, box.value.length);
     paint();
   }
 
@@ -339,14 +437,22 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
   }
 
   function closeEditor() {
+    const was = editing?.id;
     editing = null;
     ui.editor.hidden = true;
     ui.editor.replaceChildren();
-    paint();
+    if (was) render(); else paint();
+  }
+
+  function saveEdit(note) {
+    if (!editing?.id) return;
+    const { sid: at, id } = editing;
+    closeEditor();
+    store.update(at, id, note.trim());
   }
 
   function saveNew(note) {
-    if (!editing) return;
+    if (!editing || editing.id) return;
     const { sid: at, target } = editing;
     store.add(at, { quote: target.quote, anchor: target.anchor, occurrence: target.occurrence, note: note.trim() });
     try { win.getSelection?.()?.removeAllRanges(); } catch { /* fine */ }
@@ -369,9 +475,11 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
 
   function paint() {
     const located = rangesNow();
-    const focusId = editingItem || flashId;
+    marks = located.filter((x) => x.range);
+    if (!marks.length) setHover(false);
+    const focusId = editingItem || editing?.id || flashId;
     const all = located.filter((x) => x.range && x.a.id !== focusId).map((x) => x.range);
-    if (editing?.target?.range) all.push(editing.target.range);
+    if (editing?.target?.range && !editing.id) all.push(editing.target.range);
     const focus = located.filter((x) => x.range && x.a.id === focusId).map((x) => x.range);
     if (flashRange?.startContainer?.isConnected && flashRange.endContainer?.isConnected) focus.push(flashRange);
     lendHighlights(win, owner, all, focus);
@@ -441,6 +549,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     ui.tray.classList.toggle('collapsed', collapsed);
     ui.tray.replaceChildren();
     labelsDirty = true;
+    if (editing?.id && !list.some((a) => a.id === editing.id)) { editing = null; ui.editor.hidden = true; ui.editor.replaceChildren(); }
     if (!list.length) { editingItem = null; paint(); return; }
 
     const head = el(doc, 'div', 'aw-annot-head');
@@ -467,6 +576,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
   function itemNode(a, n) {
     const li = el(doc, 'li', 'aw-annot-item');
     li.dataset.id = a.id;
+    if (editing?.id === a.id) li.classList.add('editing-beside');
     const num = el(doc, 'span', 'aw-annot-num', String(n));
     const body = el(doc, 'div', 'aw-annot-body');
     const quote = el(doc, 'button', 'aw-annot-quote', excerpt(a.quote));
@@ -494,7 +604,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
       body.append(el(doc, 'p', `aw-annot-note${a.note ? '' : ' empty'}`, a.note || 'No note: the passage alone is sent.'));
       const row = el(doc, 'div', 'aw-annot-actions');
       row.append(
-        button(doc, 'aw-annot-quiet', 'Edit', () => { editingItem = a.id; render(); }),
+        button(doc, 'aw-annot-quiet', 'Edit', () => { if (editing?.id) closeEditor(); editingItem = a.id; render(); }),
         button(doc, 'aw-annot-quiet aw-annot-remove', 'Remove', () => { if (editingItem === a.id) editingItem = null; store.remove(sid, a.id); }),
       );
       li.append(num, body, row);
@@ -518,7 +628,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     const at = keyNow();
     const list = at ? store.list(at) : [];
     if (!at || at !== sid || !list.length) return { ok: false, reason: 'no-session' };
-    if (editingItem) { toastOf('Save or cancel the note you are editing first.', 'warning'); return { ok: false, reason: 'editing' }; }
+    if (editingItem || editing?.id) { toastOf('Save or cancel the note you are editing first.', 'warning'); return { ok: false, reason: 'editing' }; }
     const p = ensure();
     const draft = p?.input ? p.input.value : '';
     const text = composeMessage(list, { draft });
@@ -579,6 +689,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     refresh,
     sendAll,
     openEditor,
+    openNoteEditor,
     showPassage,
     get sessionId() { return sid; },
     destroy() {
@@ -595,6 +706,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
       if (panel) for (const [type, fn] of popEvents) panel.stream.removeEventListener(type, fn);
       if (panel) labelReplies(panel.stream, [], source.entries ? { entries: source.entries } : undefined);
       if (panel?.positionHost) panel.host.classList.remove('aw-annot-host');
+      panel?.stream.classList.remove(HOVER_CLASS);
       for (const n of Object.values(ui)) n.remove();
       lendHighlights(win, owner, null, null);
     },
