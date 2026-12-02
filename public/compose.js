@@ -1,5 +1,6 @@
-// The one message Send all types into the session: every annotation, numbered
-// in the order the human made them, its excerpt quoted and its note beneath.
+// The one message the box's Send sends while there are notes: every
+// annotation, numbered in the order the human made them, its excerpt quoted and
+// its note beneath.
 // It ends by asking the agent to start each answer with "Re note N:", which
 // replies.js turns into a chip showing that note. Whatever the human had typed in
 // the message box (`draft`) follows at the bottom, so it goes in the same
@@ -60,7 +61,7 @@ export function ask(count) {
   return `Please answer each note in turn and start each answer with its label ("${LABEL(1)}", "${LABEL(2)}" and so on) so I can tell which note it answers.`;
 }
 
-// What Send all records for a batch: each note's number, tidied excerpt and
+// What a notes send records for a batch: each note's number, tidied excerpt and
 // note, as the message numbered them, and where its passage is (the exact text
 // and which occurrence of it, as panel.js locate() finds it), so a reply's chip
 // can jump back to it once the marks are cleared.

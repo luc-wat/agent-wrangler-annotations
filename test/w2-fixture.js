@@ -19,8 +19,8 @@ const talkMsg = (m) => m.from === 'human'
     ? `<div class="job-talk-session" data-talk-thread="${esc(m.id)}"><span class="job-talk-session-mark"><svg></svg></span><div><div class="job-idea-who">Session<time>${esc(m.at)}</time></div><div class="job-idea-body chat-prose">${m.html}</div></div></div>`
     : `<div class="job-idea-msg job-talk-msg" data-talk="${esc(m.id)}"><svg class="wn-mark"></svg><div><div class="job-idea-who">Wrangler<time>${esc(m.at)}</time></div><div class="job-idea-body chat-prose job-answer"><div class="job-answer-lead">${m.html}</div></div></div></div>`;
 
-const boxHtml = (convo, draft) => `<div class="job-change" data-change-convo="${esc(convo)}" data-change-to="Wrangler">
-  <ul class="job-change-tray" hidden></ul><p class="job-change-error" role="alert" hidden></p>
+const boxHtml = (convo, draft, uploading) => `<div class="job-change" data-change-convo="${esc(convo)}" data-change-to="Wrangler">
+  <ul class="job-change-tray"${uploading ? '' : ' hidden'}>${uploading ? '<li class="job-image uploading"></li>' : ''}</ul><p class="job-change-error" role="alert" hidden></p>
   <div class="job-change-row"><span class="job-change-to">Wrangler${convo ? '<small>↩ Review notes</small>' : ''}</span><textarea rows="1" maxlength="8000" placeholder="Reply in this conversation…">${esc(draft)}</textarea><label class="job-change-attach"><input type="file" multiple></label><button type="button" class="job-change-go" data-change-send ${draft ? '' : 'disabled'}>Send</button></div>
   <div class="job-change-foot"><kbd>↵ send · ⇧↵ new line</kbd></div></div>`;
 
@@ -31,12 +31,12 @@ export function pageHtml(s) {
   const convos = s.convos.map((c) => {
     const head = `<header class="job-talk-convo-head" data-convo-fold><b>${esc(c.title)}</b><span class="job-talk-convo-tools"><button type="button" class="job-talk-fold">v</button></span></header>`;
     if (c.folded) return `<div class="job-talk-convo is-folded" data-convo="${esc(c.id)}">${head}</div>`;
-    const box = s.reply ? boxHtml(c.id, s.drafts[c.id] || '') : '';
+    const box = s.reply ? boxHtml(c.id, s.drafts[c.id] || '', s.uploading) : '';
     return `<div class="job-talk-convo" data-convo="${esc(c.id)}">${head}${c.messages.map(talkMsg).join('')}${box}<div class="job-talk-convo-foot"><button type="button" class="job-talk-collapse" data-convo-collapse>Collapse</button></div></div>`;
   }).join('');
   const talk = s.convos.length ? `<section class="job-talk" data-talk-target aria-label="Conversations with Wrangler"><h4 class="job-talk-head">Conversation with Wrangler</h4>${convos}</section>` : '';
   // No conversation open to write in: the box below them all starts a new one.
-  const loose = s.reply && !s.convos.some((c) => !c.folded) ? boxHtml('', s.drafts[''] || '') : '';
+  const loose = s.reply && !s.convos.some((c) => !c.folded) ? boxHtml('', s.drafts[''] || '', s.uploading) : '';
   return `<header class="job-appbar"><h2>${esc(s.title)}</h2></header><div class="job-tabpanel">${thread}</div>${talk}${loose}<div class="job-actions"><button class="primary">Approve</button></div>`;
 }
 
@@ -70,6 +70,16 @@ export function createFakeView(document, state) {
         draw();
       };
     }
+  }
+  // jobs-view.js: Enter (not Shift or Alt) in a box presses its Send.
+  if (!document.__w2Keys) {
+    document.__w2Keys = true;
+    document.addEventListener('keydown', (e) => {
+      const box = e.target?.closest?.('.job-change');
+      if (!box || e.key !== 'Enter' || e.altKey || e.shiftKey || e.isComposing || !e.target.matches('textarea')) return;
+      e.preventDefault();
+      box.querySelector('[data-change-send]').click();
+    });
   }
   draw();
   return { state: s, sent, draw, main };

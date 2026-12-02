@@ -16,7 +16,8 @@ export function findChatPanel(doc = globalThis.document) {
   const streamWrap = doc?.getElementById?.('chat-stream-wrap') || stream?.parentElement || null;
   const composer = doc?.getElementById?.('chat-composer');
   if (!wrap || !stream || !streamWrap || !wrap.contains(stream)) return null;
-  return { wrap, stream, streamWrap, composer: composer && wrap.contains(composer) ? composer : null, input: doc.getElementById('chat-input') };
+  const send = doc.getElementById('chat-send');
+  return { wrap, stream, streamWrap, composer: composer && wrap.contains(composer) ? composer : null, input: doc.getElementById('chat-input'), send: send && wrap.contains(send) ? send : null };
 }
 
 // Where the panel is: lent to Wrangler² (or any extension view), or home on the board.
@@ -164,13 +165,14 @@ export function setBoxText(input, value) {
 }
 
 // Core's Chat panel as an annotation surface (annotator.js): the session is the
-// one the panel shows, and Send all types through api.sessionPanel.type, which
+// one the panel shows, and its notes go when #chat-send is pressed (or Enter
+// without Shift in #chat-input), typed through api.sessionPanel.type, which
 // writes into that panel's composer and sends it.
 export const CORE_REFUSALS = {
   'no-panel': 'Open the session’s Chat to send your notes.',
   gated: 'This session is locked, so nothing can be typed into it.',
   blocked: 'The session is waiting on a prompt in its Terminal; answer it first.',
-  'not-sent': 'The message is in the box but did not send (no connection?). Press Send, then Clear the notes.',
+  'not-sent': 'Your notes did not send (no connection?). They are kept, with what you typed: press Send again.',
   capability: 'Agent Wrangler refused typing into the session (session:type).',
   unsupported: 'This Agent Wrangler cannot type into a session (host API 1.68 or later is needed).',
 };
@@ -183,7 +185,7 @@ export function coreChatAdapter(doc, api) {
     refusals: CORE_REFUSALS,
     find() {
       const p = findChatPanel(doc);
-      return p && { stream: p.stream, host: p.streamWrap, wrap: p.wrap, before: p.composer, input: p.input, scrolls: true };
+      return p && { stream: p.stream, host: p.streamWrap, wrap: p.wrap, before: p.composer, input: p.input, go: p.send, scrolls: true };
     },
     key() {
       try { return api?.front?.()?.session || null; } catch { return null; }
@@ -191,14 +193,21 @@ export function coreChatAdapter(doc, api) {
     watch(fn) {
       return typeof api?.front?.onChange === 'function' ? api.front.onChange(fn) : null;
     },
+    // Core disables Send while the composer takes nothing (locked, waiting on a
+    // Terminal prompt, a message on its way): then it is left disabled.
+    canHold(surface) {
+      return !!surface?.input && !surface.input.disabled;
+    },
     // type() appends to the box, so the draft (already in the message) is taken
-    // out first, or it would be sent twice, and put back if the send fails.
+    // out first, or it would be sent twice, and put back if the send fails: also
+    // when it was typed but did not go, so the box never holds the notes message
+    // (pressing Send again would send it inside a second one).
     send({ text, draft, surface }) {
       if (typeof api?.sessionPanel?.type !== 'function') return { ok: false, reason: 'unsupported' };
       const input = surface?.input || null;
       if (draft && input) setBoxText(input, '');
       const r = api.sessionPanel.type(text, { submit: true }) || { ok: false, reason: 'no-panel' };
-      if (!(r.ok && r.submitted) && draft && input) setBoxText(input, draft);
+      if (!(r.ok && r.submitted) && input && (draft || r.reason === 'not-sent')) setBoxText(input, draft);
       return r;
     },
   };

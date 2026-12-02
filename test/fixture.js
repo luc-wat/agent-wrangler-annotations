@@ -16,7 +16,7 @@ export const BOARD_HTML = `
       </div>
       <div id="chat-exit-notice" class="chat-exit-notice" hidden></div>
       <div id="chat-composer" class="chat-composer">
-        <div class="chat-box"><textarea id="chat-input" rows="1"></textarea><button type="button" id="chat-send">Send</button></div>
+        <div class="chat-box"><textarea id="chat-input" rows="1"></textarea><button type="button" id="chat-send" disabled>Send</button></div>
       </div>
     </div>
   </aside>
@@ -61,7 +61,11 @@ export function lendTo(document, host) {
 
 // type() behaves as core's composer does: `text` goes at the END of whatever is
 // in #chat-input, and a submit sends the whole box and empties it. `typed`
-// records what each submit actually sent.
+// records what each submit actually sent (`via` 'type' or 'send'). With a
+// document, core's own composer is wired as chat-view.js wires it: #chat-send is
+// disabled while the box is blank (re-set on input), and its click or Enter
+// without Shift in the box sends the box as a plain prompt. block(true) is a
+// Terminal prompt waiting: box and Send disabled.
 export function fakeApi({ session = 's1', panel = 'chat', document = null } = {}) {
   const fns = new Set();
   const b = {
@@ -69,19 +73,46 @@ export function fakeApi({ session = 's1', panel = 'chat', document = null } = {}
     typed: [],
     toasts: [],
     refuse: null,
+    offline: false,
+    blocked: false,
   };
+  const input = () => document?.getElementById('chat-input');
+  const sendBtn = () => document?.getElementById('chat-send');
+  const sendability = () => {
+    if (!sendBtn()) return;
+    if (b.blocked) { input().disabled = true; sendBtn().disabled = true; return; }
+    input().disabled = false;
+    sendBtn().disabled = !input().value.trim();
+  };
+  const submit = (via) => {
+    const box = input();
+    const text = box.value.trim();
+    if (b.blocked || !text) return false;
+    if (b.offline) return false;
+    b.typed.push({ session: b.front.session, text, submit: true, ...(via === 'send' ? { via } : {}) });
+    box.value = '';
+    sendability();
+    return true;
+  };
+  if (document) {
+    input()?.addEventListener('input', sendability);
+    input()?.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit('send'); } });
+    sendBtn()?.addEventListener('click', () => submit('send'));
+    sendability();
+  }
+  b.block = (on) => { b.blocked = on; sendability(); };
   b.api = {
     front: Object.assign(() => ({ ...b.front }), { onChange: (fn) => { fns.add(fn); return () => fns.delete(fn); } }),
     sessionPanel: {
       view: () => b.front.panel,
       type: (text, o) => {
         if (b.refuse) return { ok: false, reason: b.refuse };
-        const input = document?.getElementById('chat-input');
-        if (input) {
-          input.value += text;
+        const box = input();
+        if (box) {
+          if (box.disabled) return { ok: false, reason: 'blocked' };
+          box.value += text;
           if (!o?.submit) return { ok: true, view: b.front.panel, submitted: false };
-          text = input.value.trim();
-          input.value = '';
+          return submit('type') ? { ok: true, view: b.front.panel, submitted: true } : { ok: false, reason: 'not-sent' };
         }
         b.typed.push({ session: b.front.session, text, submit: !!o?.submit });
         return { ok: true, view: b.front.panel, submitted: !!o?.submit };
@@ -155,4 +186,17 @@ export function clickAt(window, target, x, y, { detail = 1, from = [x, y] } = {}
   at('mousedown', from[0], from[1]);
   at('mouseup', x, y);
   return at('click', x, y);
+}
+
+// What a person does in a message box: type into it (an input event, as a key
+// would make), press a key in it.
+export function typeInto(window, input, value) {
+  input.value = value;
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+
+export function press(window, target, key = 'Enter', mods = {}) {
+  const e = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
+  target.dispatchEvent(e);
+  return e;
 }

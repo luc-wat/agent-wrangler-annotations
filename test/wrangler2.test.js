@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createAnnotator } from '../public/annotator.js';
 import { createStore } from '../public/store.js';
 import { createWrangler2Annotations, findConversations, threadKey, boxFor, BOX_MAX } from '../public/wrangler2.js';
-import { renderChat, fakeApi, selectText, fakeHighlights } from './fixture.js';
+import { renderChat, fakeApi, selectText, fakeHighlights, typeInto, press } from './fixture.js';
 import { makeW2Window, selectIn, REVIEW } from './w2-fixture.js';
 
 const settle = (window) => new Promise((r) => window.setTimeout(r, 40));
@@ -121,14 +121,14 @@ test('Wrangler² drawing the page again keeps the tray, the notes and a note bei
   t.destroy();
 });
 
-test('Send all from the thread fills the step\'s Add idea box, draft at the foot, and sends it', async () => {
+test('Send in the step\'s Add idea box sends the thread\'s notes, draft at the foot', async () => {
   const t = setup();
   await annotate(t, () => thread(t.document), 'kept in localStorage', 'Which key?');
   await annotate(t, () => thread(t.document), 'when the chat redraws', '');
   const box = t.document.querySelector('.job-change textarea');
   box.value = 'Otherwise ship it.';
   box.dispatchEvent(new t.window.Event('input', { bubbles: true }));
-  thread(t.document).querySelector('.aw-annot-send').click();
+  t.document.querySelector('.job-change [data-change-send]').click();
 
   assert.equal(t.view.sent.length, 1, 'one idea, sent through the box\'s own Send');
   assert.equal(t.view.sent[0].convo, 'cv1');
@@ -152,7 +152,7 @@ test('a note on the wrangler\'s answer goes through that conversation\'s own box
   assert.ok(c.classList.contains('aw-annot-host'));
   assert.equal(JSON.parse(t.storage.getItem('aw-annotations:v1:w2:talk:cv1')).length, 1);
   assert.equal(thread(t.document).querySelector('.aw-annot-tray').hidden, true, 'the thread has its own (empty) list');
-  c.querySelector('.aw-annot-send').click();
+  c.querySelector('[data-change-send]').click();
   assert.equal(t.view.sent.length, 1);
   assert.equal(t.view.sent[0].convo, 'cv1');
   assert.match(t.view.sent[0].text, /^I have a note on one passage of this conversation:\n\n1\. > draws these chats itself\n\n {3}Is that stable\?/);
@@ -178,32 +178,103 @@ test('a send Wrangler² does not take keeps the notes and puts the draft back', 
   const t = setup();
   await annotate(t, () => thread(t.document), 'kept in localStorage', 'Which key?');
   const draft = () => t.document.querySelector('.job-change textarea');
+  const go = () => t.document.querySelector('.job-change [data-change-send]');
 
-  // A picture still uploading holds the box's Send.
+  // A picture still uploading holds the box's Send, notes or not; Enter there is refused.
   t.view.state.uploading = true;
+  t.view.draw();
+  await settle(t.window);
+  assert.equal(go().disabled, true, 'Send stays held while an attachment uploads');
   draft().value = 'my draft';
-  thread(t.document).querySelector('.aw-annot-send').click();
+  press(t.window, draft());
   assert.equal(t.view.sent.length, 0);
   assert.equal(draft().value, 'my draft');
   assert.match(t.api.toasts.at(-1).text, /uploading/);
+  assert.match(t.api.toasts.at(-1).text, /press Send again/);
   assert.equal(items(thread(t.document)).length, 1);
 
   // Too long for the box.
   t.view.state.uploading = false;
+  t.view.draw();
+  draft().value = 'my draft';
   t.store.add(threadKey(thread(t.document)), { quote: 'x', anchor: 'x', note: 'y'.repeat(BOX_MAX) });
   await settle(t.window);
-  thread(t.document).querySelector('.aw-annot-send').click();
+  go().click();
   assert.equal(t.view.sent.length, 0);
   assert.match(t.api.toasts.at(-1).text, /8,000 characters/);
   assert.equal(draft().value, 'my draft');
 
-  // No box here at all.
+  // No box here at all: nothing to press, and the notes stay.
   t.view.state.reply = false;
   t.view.draw();
   await settle(t.window);
-  thread(t.document).querySelector('.aw-annot-send').click();
-  assert.match(t.api.toasts.at(-1).text, /takes no reply here/);
+  assert.equal(go(), null);
   assert.equal(items(thread(t.document)).length, 2);
+  t.destroy();
+});
+
+test('Enter in the Add idea box sends the notes with what is typed; Shift+Enter is left alone', async () => {
+  const t = setup();
+  await annotate(t, () => convo(t.document), 'draws these chats itself', 'Is that stable?');
+  const box = () => convo(t.document).querySelector('.job-change textarea');
+  typeInto(t.window, box(), 'And ship it.');
+  const shift = press(t.window, box(), 'Enter', { shiftKey: true });
+  assert.equal(shift.defaultPrevented, false, 'Shift+Enter is a new line, as before');
+  assert.equal(t.view.sent.length, 0);
+  press(t.window, box());
+  assert.equal(t.view.sent.length, 1, 'one idea');
+  assert.match(t.view.sent[0].text, /^I have a note on one passage[\s\S]*Is that stable\?[\s\S]*\n\nAnd ship it\.$/);
+  await settle(t.window);
+  assert.equal(convo(t.document).querySelector('.aw-annot-tray').hidden, true);
+  t.destroy();
+});
+
+test('the Add idea box\'s Send is usable with notes and an empty box, and sends the notes alone', async () => {
+  const t = setup();
+  const go = () => convo(t.document).querySelector('[data-change-send]');
+  assert.equal(go().disabled, true, 'empty box, no notes: Send is off, as Wrangler² draws it');
+  await annotate(t, () => convo(t.document), 'only lent', 'Only?');
+  assert.equal(go().disabled, false, 'notes waiting: Send is on over an empty box');
+  // Wrangler² draws the page again (as on every change): still on once found again.
+  t.view.draw();
+  await settle(t.window);
+  assert.equal(go().disabled, false);
+  go().click();
+  assert.equal(t.view.sent.length, 1);
+  assert.match(t.view.sent[0].text, /Only\?\n\nPlease start your answer with "Re note 1:"/);
+  await settle(t.window);
+  assert.equal(go().disabled, true, 'no notes left: Send is Wrangler²\'s again');
+  t.destroy();
+});
+
+test('with no notes the Add idea box sends exactly as before', async () => {
+  const t = setup();
+  const box = () => convo(t.document).querySelector('.job-change textarea');
+  typeInto(t.window, box(), 'Plain words.');
+  press(t.window, box());
+  assert.deepEqual(t.view.sent, [{ convo: 'cv1', text: 'Plain words.' }]);
+  await settle(t.window);
+  typeInto(t.window, box(), 'More words.');
+  convo(t.document).querySelector('[data-change-send]').click();
+  assert.deepEqual(t.view.sent.at(-1), { convo: 'cv1', text: 'More words.' });
+  assert.equal(t.api.toasts.length, 0);
+  t.destroy();
+});
+
+test('a step\'s thread and its page\'s conversation share one box: the conversation\'s notes go first, then the thread\'s', async () => {
+  const t = setup();
+  await annotate(t, () => thread(t.document), 'kept in localStorage', 'Which key?');
+  await annotate(t, () => convo(t.document), 'only lent', 'Only?');
+  t.document.querySelector('.job-change [data-change-send]').click();
+  assert.equal(t.view.sent.length, 1);
+  assert.match(t.view.sent[0].text, /only lent/);
+  await settle(t.window);
+  assert.equal(items(thread(t.document)).length, 1, 'the thread keeps its notes');
+  const go = t.document.querySelector('.job-change [data-change-send]');
+  assert.equal(go.disabled, false, 'and holds Send for them');
+  go.click();
+  assert.equal(t.view.sent.length, 2);
+  assert.match(t.view.sent[1].text, /kept in localStorage/);
   t.destroy();
 });
 
@@ -211,7 +282,7 @@ test('"Re note N:" in the session\'s answer, in the thread and in the conversati
   const t = setup();
   await annotate(t, () => thread(t.document), 'kept in localStorage', 'Which key?');
   await annotate(t, () => thread(t.document), 'when the chat redraws', 'And after a reload?');
-  thread(t.document).querySelector('.aw-annot-send').click();
+  t.document.querySelector('.job-change [data-change-send]').click();
   const sent = t.view.sent[0].text;
 
   // The planner forwards the words unchanged; the session answers in its thread,
@@ -239,7 +310,7 @@ test('"Re note N:" in the session\'s answer, in the thread and in the conversati
 
   // In a conversation with the wrangler: what was sent there, and the answers after it.
   await annotate(t, () => convo(t.document), 'draws these chats itself', 'Stable?');
-  convo(t.document).querySelector('.aw-annot-send').click();
+  convo(t.document).querySelector('[data-change-send]').click();
   const said = t.view.sent[1].text;
   t.view.state.convos[0].messages.push(
     { id: 'm5', from: 'human', text: said, at: '10:20' },
@@ -287,7 +358,7 @@ test('the board\'s Chat works as before beside them, with its own notes', async 
 
   assert.deepEqual(items(t.document.getElementById('chat-wrap')).map((i) => i.note), ['Which type?']);
   assert.deepEqual(items(thread(t.document)).map((i) => i.note), ['Which key?']);
-  t.document.querySelector('#chat-wrap .aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.equal(t.api.typed.length, 1, 'the board\'s notes go to its session as before');
   assert.match(t.api.typed[0].text, /add the column/);
   assert.equal(t.view.sent.length, 0);
@@ -301,7 +372,7 @@ test('a chip in either Wrangler² chat jumps to its note\'s passage, in the conv
   const scrolled = [];
   t.window.HTMLElement.prototype.scrollIntoView = function scrollIntoView(o) { scrolled.push({ el: this, o }); };
   await annotate(t, () => thread(t.document), 'kept in localStorage', 'Which key?');
-  thread(t.document).querySelector('.aw-annot-send').click();
+  t.document.querySelector('.job-change [data-change-send]').click();
   const sent = t.view.sent[0].text;
   // The session answers in its thread (quoting the passage), and the forward's answer shows in the conversation.
   t.view.state.thread.push({ from: 'human', text: sent, at: '10:12' }, { from: 'agent', html: '<p>Re note 1: kept in localStorage under its own key.</p>', at: '10:15' });
@@ -324,7 +395,7 @@ test('a chip in either Wrangler² chat jumps to its note\'s passage, in the conv
 
   // A note made in the conversation with the wrangler and answered there.
   await annotate(t, () => convo(t.document), 'draws these chats itself', 'Stable?');
-  convo(t.document).querySelector('.aw-annot-send').click();
+  convo(t.document).querySelector('[data-change-send]').click();
   t.view.state.convos[0].messages.push({ id: 'm5', from: 'human', text: t.view.sent[1].text, at: '10:20' }, { id: 'm4', from: 'wrangler', html: '<p>Re note 1: it draws these chats itself, and versions them.</p>', at: '10:21' });
   t.view.draw();
   await settle(t.window); await settle(t.window);
@@ -379,7 +450,7 @@ test('clicking a marked passage in Wrangler²\'s own chats opens its note there;
     const ed2 = [...t.document.querySelectorAll('.aw-annot-editor')].find((e) => !e.hidden);
     assert.ok(ed2 && convo(t.document).contains(ed2), 'the conversation with the wrangler opens its own note');
     assert.equal(ed2.querySelector('textarea').value, 'Why?');
-    convo(t.document).querySelector('.aw-annot-send').click();
-    assert.equal(t.view.sent.length, 0, 'Send all waits while it is open');
+    convo(t.document).querySelector('[data-change-send]').click();
+    assert.equal(t.view.sent.length, 0, 'Send waits while it is open');
   } finally { unlayout(); t.destroy(); }
 });

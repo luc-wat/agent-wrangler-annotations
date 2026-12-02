@@ -1,11 +1,11 @@
 // Annotations kept per session id in the browser's localStorage, so they survive
 // switching pages, the panel moving between the board and a Wrangler² view, and a
-// reload, until Send all clears them. Every read and write is guarded: storage
+// reload, until sending them (or Clear) clears them. Every read and write is guarded: storage
 // can be missing or throw (a private window, a full quota), and then the
 // annotations simply live in memory for this page.
 
 export const KEY_PREFIX = 'aw-annotations:v1:';
-// What Send all sent, kept so the agent's "Re note N:" labels can show the note
+// What a notes send sent, kept so the agent's "Re note N:" labels can show the note
 // they answer and jump back to its passage. Oldest first, the last MAX_SENT
 // batches per session.
 export const SENT_PREFIX = 'aw-annotations:sent:v1:';

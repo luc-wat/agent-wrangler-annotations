@@ -8,7 +8,9 @@
 //   step session's as .job-talk-session).
 // Both are answered through its Add idea box (job-ask-box.js: .job-change, its
 // textarea and [data-change-send]); the planner forwards the human's words to a
-// step's session unchanged.
+// step's session unchanged. While a conversation has notes, that box's Send (and
+// Enter in it, jobs-view.js isChatSendKey) sends them, with the box's draft at
+// the foot.
 //
 // That markup is another extension's private DOM, so every selector it relies on
 // is here, and when it is absent or changes shape nothing is drawn and nothing
@@ -43,6 +45,7 @@ export const SEL = {
   boxOff: '[data-idea-composer]',
   boxText: 'textarea',
   boxSend: '[data-change-send]',
+  boxPending: '.job-change-tray .uploading, .job-change-tray .failed',
 };
 
 // Wrangler²'s own limit on what one idea may say (server/job-change.js CHANGE_TEXT_MAX).
@@ -51,8 +54,8 @@ export const BOX_MAX = 8000;
 export const W2_REFUSALS = {
   'no-panel': 'That conversation is no longer on screen.',
   'no-box': 'This conversation takes no reply here, so there is no Add idea box to send your notes through.',
-  'too-long': `Your notes come to more than the Add idea box takes (${BOX_MAX.toLocaleString('en')} characters). Shorten or remove a note, then Send all again.`,
-  'box-busy': 'Something attached in the Add idea box is still uploading or failed. Wait for it or remove it, then Send all again.',
+  'too-long': `Your notes come to more than the Add idea box takes (${BOX_MAX.toLocaleString('en')} characters). Shorten or remove a note, then press Send again.`,
+  'box-busy': 'Something attached in the Add idea box is still uploading or failed. Wait for it or remove it, then press Send again.',
   'not-sent': 'Wrangler² did not take the message. Your notes are kept.',
 };
 
@@ -127,15 +130,20 @@ export function talkEntries(stream) {
 function surfaceOf(el, kind) {
   const box = boxFor(el, kind);
   const input = box?.querySelector(SEL.boxText) || null;
+  const go = box?.querySelector(SEL.boxSend) || null;
   if (kind === 'talk') {
     const before = box || [...el.children].find((c) => c.matches(SEL.convoFoot)) || null;
-    return { stream: el, host: el, wrap: el, before, box, input, skip: `${OURS}, ${SEL.convoSkip}`, scrolls: false, positionHost: true };
+    return { stream: el, host: el, wrap: el, before, box, input, go, isSendKey: isBoxSendKey, skip: `${OURS}, ${SEL.convoSkip}`, scrolls: false, positionHost: true };
   }
   // A thread clips what overflows it, so the floating parts go in its parent.
-  return { stream: el, host: el.parentElement || el, wrap: el, before: null, box, input, skip: OURS, scrolls: false, positionHost: true };
+  return { stream: el, host: el.parentElement || el, wrap: el, before: null, box, input, go, isSendKey: isBoxSendKey, skip: OURS, scrolls: false, positionHost: true };
 }
 
-// Send all: the whole message (the draft already at its foot) goes into the box
+// The key that sends from the box (jobs-view.js isChatSendKey): Enter, with or
+// without ⌘/Ctrl, never with Shift or Alt or while an IME is composing.
+export const isBoxSendKey = (e) => e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
+
+// Notes are sent: the whole message (the draft already at its foot) goes into the box
 // and its own Send is pressed, exactly as the human would. Wrangler² empties the
 // box when it takes the words; otherwise the draft is put back as it was.
 export function sendThroughBox({ text, draft, surface }) {
@@ -169,6 +177,11 @@ export function conversationAdapter(key, kind, current, batches = null, annotato
       return current()?.isConnected ? key : null;
     },
     send: sendThroughBox,
+    // A conversation's box is its own; a thread borrows its page's, so where both
+    // have notes the conversation's go first.
+    rank: kind === 'talk' ? 1 : 0,
+    // An attachment still uploading or failed holds Send, notes or not.
+    canHold: (s) => !!s?.box && !s.box.querySelector(SEL.boxPending),
     entries: kind === 'thread' ? threadEntries : talkEntries,
   };
 }
