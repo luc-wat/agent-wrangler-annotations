@@ -1,4 +1,4 @@
-// The agent's answers to sent notes. Send all asks the agent to start each
+// The agent's answers to sent notes. The notes message asks the agent to start each
 // answer with "Re note N:" (compose.js); this finds those labels in the agent's
 // messages in the Chat stream, works out which sent batch each reply answers,
 // and wraps each label in a chip whose hover shows that note's excerpt and text.

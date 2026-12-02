@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAnnotator } from '../public/annotator.js';
 import { createStore } from '../public/store.js';
-import { makeWindow, renderChat, lendTo, fakeApi, selectText, fakeHighlights, layoutPassages, clickAt } from './fixture.js';
+import { makeWindow, renderChat, lendTo, fakeApi, selectText, fakeHighlights, layoutPassages, clickAt, typeInto, press } from './fixture.js';
 
 const CHAT = [
   { user: 'Plan the migration.' },
@@ -67,11 +67,11 @@ test('highlight, note, see it in the tray; edit and remove it', async () => {
   t.ann.destroy();
 });
 
-test('Send all types one numbered message into the shown session and clears its notes', async () => {
+test('the box\'s Send types one numbered message into the shown session and clears its notes', async () => {
   const t = setup();
   await annotate(t, 'add the column', 'Which type?');
   await annotate(t, 'drop the old table', 'Keep it a week first.');
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.equal(t.board.typed.length, 1);
   assert.deepEqual(t.board.typed[0], {
     session: 's1',
@@ -88,7 +88,7 @@ test('a refused send keeps every note', async () => {
   const t = setup();
   await annotate(t, 'add the column', 'Which type?');
   t.board.refuse = 'gated';
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.equal(items(t.document).length, 1);
   assert.equal(t.board.toasts.at(-1).severity, 'error');
   t.ann.destroy();
@@ -96,12 +96,127 @@ test('a refused send keeps every note', async () => {
 
 const NOTE_MSG = 'I have a note on one passage of this conversation:\n\n1. > add the column\n\n   Which type?\n\nPlease start your answer with "Re note 1:" so I can tell which note it answers.';
 
+// ── one Send: the message box's own ──────────────────────────────────────
+const sendBtn = (d) => d.getElementById('chat-send');
+const inputOf = (d) => d.getElementById('chat-input');
+
+test('the tray has no Send button of its own; Clear stays', async () => {
+  const t = setup();
+  await annotate(t, 'add the column', 'Which type?');
+  const tray = t.document.querySelector('.aw-annot-tray');
+  assert.deepEqual([...tray.querySelectorAll('.aw-annot-head button')].map((b) => b.textContent.replace(/[▾▸]/, '')), ['1 note', 'Clear']);
+  assert.equal(tray.querySelector('.aw-annot-send'), null);
+  assert.ok(![...tray.querySelectorAll('button')].some((b) => /send/i.test(b.textContent)));
+  assert.match(tray.querySelector('.aw-annot-foot').textContent, /Send in the message box sends these notes/);
+  t.ann.destroy();
+});
+
+test('Send with notes and typed text sends one numbered message ending with the typed text', async () => {
+  const t = setup();
+  await annotate(t, 'add the column', 'Which type?');
+  typeInto(t.window, inputOf(t.document), 'Also: ship it on Friday?');
+  sendBtn(t.document).click();
+  assert.equal(t.board.typed.length, 1, 'one message, and core\'s own send never ran');
+  assert.equal(t.board.typed[0].via, undefined, 'it went through the notes send');
+  assert.equal(t.board.typed[0].text, `${NOTE_MSG}\n\nAlso: ship it on Friday?`);
+  assert.equal(inputOf(t.document).value, '');
+  assert.equal(items(t.document).length, 0);
+  assert.equal(sendBtn(t.document).disabled, true, 'no notes and an empty box: Send is core\'s again, and off');
+  t.ann.destroy();
+});
+
+test('Enter (without Shift) in the message box sends the notes too; Shift+Enter is a new line', async () => {
+  const t = setup();
+  await annotate(t, 'add the column', 'Which type?');
+  typeInto(t.window, inputOf(t.document), 'Thanks.');
+  const shift = press(t.window, inputOf(t.document), 'Enter', { shiftKey: true });
+  assert.equal(shift.defaultPrevented, false);
+  assert.equal(t.board.typed.length, 0);
+  const enter = press(t.window, inputOf(t.document));
+  assert.equal(enter.defaultPrevented, true);
+  assert.deepEqual(t.board.typed, [{ session: 's1', submit: true, text: `${NOTE_MSG}\n\nThanks.` }]);
+  t.ann.destroy();
+});
+
+test('Send is usable with notes and an empty box, and sends the notes alone', async () => {
+  const t = setup();
+  assert.equal(sendBtn(t.document).disabled, true, 'empty box, no notes: off, as core draws it');
+  await annotate(t, 'add the column', 'Which type?');
+  assert.equal(sendBtn(t.document).disabled, false, 'notes waiting: on');
+  // Core sets it again on every input; typing then deleting leaves it on.
+  typeInto(t.window, inputOf(t.document), 'x');
+  typeInto(t.window, inputOf(t.document), '');
+  await wait(t.window);
+  assert.equal(sendBtn(t.document).disabled, false);
+  sendBtn(t.document).click();
+  assert.deepEqual(t.board.typed, [{ session: 's1', submit: true, text: NOTE_MSG }]);
+  t.ann.destroy();
+});
+
+test('with no notes Send and Enter behave exactly as before', async () => {
+  const t = setup();
+  typeInto(t.window, inputOf(t.document), 'plain prompt');
+  sendBtn(t.document).click();
+  typeInto(t.window, inputOf(t.document), 'by key');
+  press(t.window, inputOf(t.document));
+  assert.deepEqual(t.board.typed, [
+    { session: 's1', submit: true, text: 'plain prompt', via: 'send' },
+    { session: 's1', submit: true, text: 'by key', via: 'send' },
+  ]);
+  assert.equal(t.board.toasts.length, 0);
+  // Once its notes are cleared, too.
+  await annotate(t, 'add the column', 'Which type?');
+  const clear = () => [...t.document.querySelectorAll('.aw-annot-tray button')].find((b) => /clear/i.test(b.textContent));
+  clear().click(); clear().click();
+  await wait(t.window);
+  assert.equal(sendBtn(t.document).disabled, true);
+  typeInto(t.window, inputOf(t.document), 'after clearing');
+  sendBtn(t.document).click();
+  assert.deepEqual(t.board.typed.at(-1), { session: 's1', submit: true, text: 'after clearing', via: 'send' });
+  t.ann.destroy();
+});
+
+test('while the session is blocked Send stays off, and the notes and draft stay', async () => {
+  const t = setup();
+  await annotate(t, 'add the column', 'Which type?');
+  typeInto(t.window, inputOf(t.document), 'draft');
+  t.board.block(true);
+  assert.equal(sendBtn(t.document).disabled, true, 'core\'s block is kept');
+  t.board.block(false);
+  assert.equal(sendBtn(t.document).disabled, false);
+  assert.equal(inputOf(t.document).value, 'draft');
+  assert.equal(items(t.document).length, 1);
+  t.ann.destroy();
+});
+
+test('a message typed but not sent (no connection) leaves the box as it was, not holding the notes message', async () => {
+  for (const draft of ['', 'my draft']) {
+    const t = setup();
+    await annotate(t, 'add the column', 'Which type?');
+    typeInto(t.window, inputOf(t.document), draft);
+    await wait(t.window);
+    t.board.offline = true;
+    sendBtn(t.document).click();
+    assert.equal(t.board.typed.length, 0);
+    assert.equal(inputOf(t.document).value, draft);
+    assert.equal(items(t.document).length, 1);
+    assert.match(t.board.toasts.at(-1).text, /press Send again/);
+    t.board.offline = false;
+    await wait(t.window);
+    sendBtn(t.document).click();
+    assert.equal(t.board.typed.length, 1);
+    assert.equal(t.board.typed[0].text, draft ? `${NOTE_MSG}\n\n${draft}` : NOTE_MSG, 'sent once, not inside a second message');
+    t.ann.destroy();
+  }
+});
+
+
 test('a draft in the message box goes at the bottom of the notes, as one message, and leaves the box empty', async () => {
   const t = setup();
   await annotate(t, 'add the column', 'Which type?');
   const input = t.document.getElementById('chat-input');
   input.value = '  Also: ship it on Friday?\n\nThanks.  ';
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.equal(t.board.typed.length, 1, 'one message');
   assert.equal(t.board.typed[0].text, `${NOTE_MSG}\n\nAlso: ship it on Friday?\n\nThanks.`);
   assert.equal(input.value, '', 'the draft is consumed, not left behind');
@@ -115,7 +230,7 @@ test('an empty or blank message box sends the notes exactly as before', async ()
     const t = setup();
     await annotate(t, 'add the column', 'Which type?');
     t.document.getElementById('chat-input').value = blank;
-    t.document.querySelector('.aw-annot-send').click();
+    t.document.getElementById('chat-send').click();
     assert.deepEqual(t.board.typed, [{ session: 's1', submit: true, text: NOTE_MSG }]);
     t.ann.destroy();
   }
@@ -127,7 +242,7 @@ test('a refused send puts the draft back and keeps the notes', async () => {
   const input = t.document.getElementById('chat-input');
   input.value = 'half-typed thought';
   t.board.refuse = 'gated';
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.equal(t.board.typed.length, 0);
   assert.equal(input.value, 'half-typed thought');
   assert.equal(items(t.document).length, 1);
@@ -140,7 +255,7 @@ test('works the same in the panel Wrangler² borrows (.job-mc-host)', async () =
   await annotate(t, 'in batches', 'Size?');
   const tray = t.document.querySelector('.aw-annot-tray');
   assert.ok(tray.closest('.job-mc-host'), 'the tray is drawn inside the borrowed panel');
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.equal(t.board.typed[0].session, 'idea-session');
   t.ann.destroy();
 });
@@ -173,7 +288,7 @@ test('the agent\'s "Re note N:" labels become chips; hover shows the note; they 
   const t = setup();
   await annotate(t, 'add the column', 'Which type?');
   await annotate(t, 'drop the old table', 'Keep it a week first.');
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   const sent = t.board.typed[0].text;
   assert.ok(t.storage.getItem('aw-annotations:sent:v1:s1'), 'the sent batch is recorded');
 
@@ -219,9 +334,9 @@ test('a "Re note N" chip is a button: click, Enter or Space scrolls to the passa
   const hl = fakeHighlights(t.window);
   await annotate(t, 'add the column', 'Which type?');
   await annotate(t, 'drop the old table', 'Keep it a week first.');
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   assert.deepEqual(t.store.sent('s1').at(-1).items.map((i) => [i.anchor, i.occurrence]), [['add the column', 0], ['drop the old table', 0]], 'the batch keeps where each passage is');
-  assert.deepEqual(hl.flashed(), [], 'the live marks went with Send all');
+  assert.deepEqual(hl.flashed(), [], 'the live marks went with the send');
 
   const stream = renderChat(t.document, [...CHAT, { user: t.board.typed[0].text }, { html: '<p><strong>Re note 1:</strong> a bigint.</p><p>Re note 2: agreed, drop the old table in a week.</p>' }]);
   await wait(t.window); await wait(t.window);
@@ -269,7 +384,7 @@ test('a chip whose passage is outside the loaded conversation shows a toast, and
   const t = setup();
   const hl = fakeHighlights(t.window);
   await annotate(t, 'add the column', 'Which type?');
-  t.document.querySelector('.aw-annot-send').click();
+  t.document.getElementById('chat-send').click();
   const sent = t.board.typed[0].text;
   const reply = { html: '<p>Re note 1: to add the column, use a bigint.</p>' };
 
@@ -425,11 +540,11 @@ test('pointer cursor: the stream carries a class while the pointer is over a mar
   done(t);
 });
 
-test('one editor at a time: the tray\'s Edit and the popover hand over; Send all waits for either', async () => {
+test('one editor at a time: the tray\'s Edit and the popover hand over; Send waits for either', async () => {
   const t = await marked([['add the column', 'Which type?'], ['backfill it in batches', 'Size?']]);
   clickAt(t.window, textIn(t.document, 'add the column'), 150, 50);
-  t.document.querySelector('.aw-annot-send').click();
-  assert.equal(t.board.typed.length, 0, 'Send all refuses while the popover is open');
+  t.document.getElementById('chat-send').click();
+  assert.equal(t.board.typed.length, 0, 'Send refuses while the popover is open');
   assert.equal(t.board.toasts.at(-1).severity, 'warning');
   assert.equal(items(t.document).length, 2);
 
@@ -447,8 +562,8 @@ test('one editor at a time: the tray\'s Edit and the popover hand over; Send all
   // Removing the note from the tray closes its popover.
   t.document.querySelector('.aw-annot-item .aw-annot-remove').click();
   assert.equal(popover(t.document).hidden, true);
-  t.document.querySelector('.aw-annot-send').click();
-  assert.equal(t.board.typed.length, 1, 'with no editor open Send all goes');
+  t.document.getElementById('chat-send').click();
+  assert.equal(t.board.typed.length, 1, 'with no editor open Send goes');
   done(t);
 });
 

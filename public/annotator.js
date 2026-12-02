@@ -1,6 +1,11 @@
 // The annotation UI on one conversation: an "Annotate" button over a fresh
 // selection, a note editor, the marks (CSS highlights plus numbered pins) and
-// the tray listing every note with Edit and Remove, and Send all.
+// the tray listing every note with Edit, Remove and Clear.
+//
+// There is no Send button of our own: while a conversation has notes, its message
+// box's own Send (a click, or the key that sends from the box) sends them, as one
+// numbered message with whatever is typed in the box at its foot (sendRouter
+// below). With no notes, Send is left exactly as it was.
 //
 // Which conversation, and how its notes are sent, is the adapter's:
 // - core's Chat panel (panel.js coreChatAdapter, the default): the session the
@@ -11,6 +16,7 @@
 // An adapter's find() returns the surface as it is now: `stream` (the text that
 // is annotated), `host` (a positioned element the floating UI goes in), `wrap`
 // and `before` (where the tray goes), `input` (the box whose draft is appended),
+// `go` (that box's own Send button),
 // `skip` (parts of the stream that are not the conversation) and `scrolls`
 // (whether the stream scrolls itself). Everything is drawn INSIDE those nodes,
 // never on <body>: the panel or the chat may sit in a modal <dialog>, and
@@ -32,7 +38,7 @@
 // hovering a mark sets a class on the stream that does.
 
 import { composeMessage, sentItems, tidyQuote } from './compose.js';
-import { coreChatAdapter, selectionTarget, locate, UI_CLASS, OURS } from './panel.js';
+import { coreChatAdapter, selectionTarget, locate, setBoxText, UI_CLASS, OURS } from './panel.js';
 import { labelReplies, chatEntries, chipNote, sentMessage } from './replies.js';
 import { KEY_PREFIX, SENT_PREFIX } from './store.js';
 
@@ -87,6 +93,92 @@ function lendHighlights(win, owner, all, focus) {
 
 let instances = 0;
 
+// ── one Send: the message box's own ─────────────────────────────────────────
+// One router per document. Every annotator on it is a claimant: a capture-phase
+// click on a surface's Send, or its send key in the surface's box, is taken by
+// the claimant that has notes for it (the highest `rank` when two share a box: a
+// conversation with the wrangler over a step's thread, whose box is that
+// conversation's), stopped before its owner sees it, and sent as the notes
+// message. Nothing with notes claims it: it reaches its owner untouched.
+//
+// Owners disable Send over an empty box; while notes wait (and the adapter's
+// canHold says the box is otherwise free to send) it is enabled again whenever
+// they do, so notes alone can be sent. Once no claimant holds it, its owner is
+// handed the decision back with an input event on its box.
+const routers = new WeakMap(); // document → router
+const HELD = 'awAnnotHeld';
+
+export const isEnterSend = (e) => e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+
+function sendRouter(doc) {
+  let r = routers.get(doc);
+  if (r) return r;
+  const win = doc.defaultView || globalThis;
+  const claimants = new Set();
+  let passing = 0; // our own press of a box's Send (sendThroughBox) goes to its owner
+  const seen = new Set(); // buttons observed for their disabled attribute
+  const observer = typeof win.MutationObserver === 'function' ? new win.MutationObserver(() => update()) : null;
+
+  function pick(match) {
+    let best = null;
+    for (const c of claimants) {
+      const s = c.surface();
+      if (!s || !match(s) || !c.hasNotes()) continue;
+      if (!best || c.rank > best.c.rank) best = { c, s };
+    }
+    return best?.c || null;
+  }
+  function take(e, c) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    c.send();
+  }
+  const onClick = (e) => {
+    if (passing || e.button) return;
+    const t = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
+    if (!t) return;
+    const c = pick((s) => s.go && (s.go === t || s.go.contains(t)));
+    if (c) take(e, c);
+  };
+  const onKey = (e) => {
+    if (passing || e.defaultPrevented) return;
+    const c = pick((s) => s.input && s.input === e.target && (s.isSendKey || isEnterSend)(e));
+    if (c) take(e, c);
+  };
+
+  // Hold every Send some claimant with notes stands behind; release the rest.
+  function update() {
+    const want = new Map(); // go → { surface, hold }
+    for (const c of claimants) {
+      const s = c.surface();
+      if (!s?.go) continue;
+      const w = want.get(s.go) || { surface: s, hold: false };
+      if (c.hasNotes() && c.canHold(s)) w.hold = true;
+      want.set(s.go, w);
+    }
+    for (const [go, { surface, hold }] of want) {
+      if (observer && !seen.has(go)) { seen.add(go); observer.observe(go, { attributes: true, attributeFilter: ['disabled'] }); }
+      if (hold) {
+        if (go.disabled) { go.dataset[HELD] = '1'; go.disabled = false; }
+      } else if (go.dataset[HELD]) {
+        delete go.dataset[HELD];
+        if (!go.disabled && surface.input) setBoxText(surface.input, surface.input.value);
+      }
+    }
+    for (const go of seen) if (!go.isConnected) seen.delete(go);
+  }
+
+  doc.addEventListener('click', onClick, true);
+  doc.addEventListener('keydown', onKey, true);
+  r = {
+    add(c) { claimants.add(c); update(); return () => { claimants.delete(c); update(); }; },
+    update,
+    pass(fn) { passing += 1; try { return fn(); } finally { passing -= 1; } },
+  };
+  routers.set(doc, r);
+  return r;
+}
+
 export function createAnnotator({ document: doc = globalThis.document, api = null, store, storage = globalThis.localStorage, toast = null, adapter = null } = {}) {
   const win = doc.defaultView || globalThis;
   const source = adapter || coreChatAdapter(doc, api);
@@ -109,6 +201,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
   let collapsed = false;
   try { collapsed = storage?.getItem(COLLAPSED_KEY) === '1'; } catch { /* default open */ }
   const offs = [];
+  const router = sendRouter(doc);
 
   const ui = {
     layer: el(doc, 'div', `aw-annot-layer ${UI_CLASS}`),
@@ -507,6 +600,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
       const hit = located.find((x) => x.a.id === li.dataset.id);
       li.classList.toggle('offscreen', !hit?.range);
     }
+    router.update();
   }
 
   function scrollTo(p, range) {
@@ -561,15 +655,13 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
       win.clearTimeout(clearArmed); clearArmed = null; store.clear(sid);
     });
     if (clearArmed) clear.classList.add('armed');
-    const send = button(doc, 'aw-annot-primary aw-annot-send', 'Send all', sendAll);
-    send.title = `Send every note to ${source.sentTo || 'the session'} as one message, with anything typed in the ${source.boxName || 'message box'} at the end`;
-    head.append(toggle, el(doc, 'span', 'aw-annot-spacer'), clear, send);
+    head.append(toggle, el(doc, 'span', 'aw-annot-spacer'), clear);
     ui.tray.append(head);
     if (collapsed) { paint(); return; }
 
     const ol = el(doc, 'ol', 'aw-annot-list');
     list.forEach((a, i) => ol.append(itemNode(a, i + 1)));
-    ui.tray.append(ol, el(doc, 'p', 'aw-annot-foot', `Anything typed in the ${source.boxName || 'message box'} is sent after your notes, in the same message.`));
+    ui.tray.append(ol, el(doc, 'p', 'aw-annot-foot', `Send in the ${source.boxName || 'message box'} sends these notes as one message, with anything typed there at the end.`));
     paint();
   }
 
@@ -614,7 +706,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     return li;
   }
 
-  // ── Send all ────────────────────────────────────────────────────────────
+  // ── sending: the box's own Send, while there are notes ─────────────────
   function toastOf(text, severity) {
     if (toast) return toast(text, severity);
     try { if (api?.ui?.toast?.({ text, severity }) === true) return; } catch { /* fall through */ }
@@ -633,7 +725,7 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
     const draft = p?.input ? p.input.value : '';
     const text = composeMessage(list, { draft });
     let r;
-    try { r = source.send({ text, draft, surface: p }); } catch { r = null; }
+    try { r = router.pass(() => source.send({ text, draft, surface: p })); } catch { r = null; }
     r ||= { ok: false, reason: 'no-panel' };
     if (r.ok && r.submitted) {
       store.recordSent(at, { text, items: sentItems(list) });
@@ -681,6 +773,16 @@ export function createAnnotator({ document: doc = globalThis.document, api = nul
   // The panel's nodes may not exist when the board half loads, and the
   // session can change without a front change reaching us on an older board:
   // a slow tick keeps both honest.
+  offs.push(router.add({
+    rank: source.rank || 0,
+    surface: () => panel,
+    hasNotes: () => {
+      const at = keyNow();
+      return !!at && at === sid && store.list(at).length > 0;
+    },
+    canHold: (s) => (source.canHold ? !!source.canHold(s) : true),
+    send: () => sendAll(),
+  }));
   const tick = win.setInterval(() => { if (!panel || !panel.wrap.isConnected || keyNow() !== sid) refresh(); }, 1000);
 
   refresh();
